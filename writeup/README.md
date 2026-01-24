@@ -38,3 +38,23 @@ I changed the `SenderCompID` from `MINIFIX_CLIENT` to `MINIFIX_CLIENT2` for anal
 ![QuickFIX config](./assets/quickfix-config.png)
 
 ![QuickFIX connect](./assets/quickfix-connect.png)
+
+## Additional: Unit Test
+
+I have written a Unit Test to verify connection with the Fix simulator.
+
+Code can be viewed [here](../src/test/java/com/cm/OrderApplicationTest.java).
+
+### Test Output
+
+![Unit Test Output](./assets/unit-test-output.png)
+
+## Additional: CI Pipeline
+
+I have also written a .github workflow to run tests when code is pushed to the master branch. 
+
+Workflow can be viewed [here](../.github/workflows/ci.yaml).
+
+### CI Runner Output
+
+![CI Runner Output](./assets/ci-runner-output.png)
