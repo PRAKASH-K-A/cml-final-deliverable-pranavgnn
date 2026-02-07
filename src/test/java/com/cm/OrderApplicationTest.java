@@ -3,6 +3,8 @@ package com.cm;
 import quickfix.*;
 import quickfix.field.*;
 import quickfix.fix44.NewOrderSingle;
+import org.java_websocket.WebSocket;
+import org.java_websocket.handshake.ClientHandshake;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
 import static org.junit.jupiter.api.Assertions.*;
@@ -12,7 +14,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -43,7 +47,8 @@ public class OrderApplicationTest {
         CountDownLatch executionReports = new CountDownLatch(2); // Wait for 2 execution reports
 
         SessionSettings acceptorSettings = new SessionSettings("order-service.cfg");
-        OrderApplication acceptorApp = new OrderApplication(); // Use actual OrderApplication
+        TestOrderBroadcaster testBroadcaster = new TestOrderBroadcaster(8081);
+        OrderApplication acceptorApp = new OrderApplication(testBroadcaster); // Pass broadcaster
         SocketAcceptor acceptor = new SocketAcceptor(
                 acceptorApp,
                 new FileStoreFactory(acceptorSettings),
@@ -90,6 +95,23 @@ public class OrderApplicationTest {
                 assertTrue(executionReports.await(10, TimeUnit.SECONDS),
                         "Should receive execution reports for both orders");
 
+                // Verify broadcasts
+                assertEquals(2, testBroadcaster.getBroadcastedOrders().size(),
+                        "Should have broadcasted 2 orders");
+
+                Order firstOrder = testBroadcaster.getBroadcastedOrders().get(0);
+                assertEquals("GOOG", firstOrder.getSymbol());
+                assertEquals(Side.BUY, firstOrder.getSide());
+                assertEquals(150.50, firstOrder.getPrice(), 0.01);
+                assertEquals(100, firstOrder.getQuantity(), 0.01);
+
+                Order secondOrder = testBroadcaster.getBroadcastedOrders().get(1);
+                assertEquals("GOOG", secondOrder.getSymbol());
+                assertEquals(Side.SELL, secondOrder.getSide());
+                assertEquals(150.50, secondOrder.getPrice(), 0.01);
+                assertEquals(100, secondOrder.getQuantity(), 0.01);
+
+                System.out.println("Broadcast verification successful!");
                 System.out.println("Both orders executed successfully!");
             } finally {
                 initiator.stop();
@@ -189,6 +211,51 @@ public class OrderApplicationTest {
             } catch (FieldNotFound e) {
                 System.err.println("Error processing message: " + e.getMessage());
             }
+        }
+    }
+
+    // Test broadcaster that captures broadcasted orders instead of sending over
+    // WebSocket
+    static class TestOrderBroadcaster extends OrderBroadcaster {
+        private final List<Order> broadcastedOrders = new ArrayList<>();
+
+        TestOrderBroadcaster(int port) {
+            super(port);
+        }
+
+        @Override
+        public void broadcastOrder(Order order) {
+            broadcastedOrders.add(order);
+            System.out.println("Test Broadcaster: Captured order for " + order.getSymbol());
+        }
+
+        public List<Order> getBroadcastedOrders() {
+            return broadcastedOrders;
+        }
+
+        @Override
+        public void onOpen(WebSocket conn, ClientHandshake handshake) {
+            // No-op for testing
+        }
+
+        @Override
+        public void onMessage(WebSocket conn, String message) {
+            // No-op for testing
+        }
+
+        @Override
+        public void onStart() {
+            // No-op for testing
+        }
+
+        @Override
+        public void onClose(WebSocket conn, int code, String reason, boolean remote) {
+            // No-op for testing
+        }
+
+        @Override
+        public void onError(WebSocket conn, Exception ex) {
+            // No-op for testing
         }
     }
 }

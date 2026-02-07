@@ -10,13 +10,15 @@ public class AppLauncher {
     public static void main(String[] args) {
         try {
             SessionSettings settings = new SessionSettings("order-service.cfg");
-            OrderApplication application = new OrderApplication();
+            OrderBroadcaster server = new OrderBroadcaster(8080);
+            OrderApplication application = new OrderApplication(server);
             FileStoreFactory storeFactory = new FileStoreFactory(settings);
             ScreenLogFactory logFactory = new ScreenLogFactory(settings);
             DefaultMessageFactory messageFactory = new DefaultMessageFactory();
             SocketAcceptor acceptor = new SocketAcceptor(application, storeFactory, settings,
                     logFactory, messageFactory);
             acceptor.start();
+            server.start();
             System.out.println("Order Service started. Listening on port 9876...");
             // Keep the process running
             System.in.read();
