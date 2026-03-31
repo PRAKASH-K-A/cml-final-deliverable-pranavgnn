@@ -3,8 +3,11 @@ package com.cm;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HashMap;
+import java.util.Map;
 
 public class DatabaseManager {
     private static final String HOST = System.getenv().getOrDefault("DB_HOST", "localhost");
@@ -25,6 +28,32 @@ public class DatabaseManager {
             + "quantity DECIMAL(15, 2), "
             + "status VARCHAR(20), "
             + "timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+            + ")";
+
+    private static final String CREATE_SECURITY_MASTER_TABLE = "CREATE TABLE IF NOT EXISTS security_master ("
+            + "symbol VARCHAR(20) PRIMARY KEY, "
+            + "security_type VARCHAR(20), "
+            + "description VARCHAR(100), "
+            + "underlying VARCHAR(20), "
+            + "lot_size INT DEFAULT 100"
+            + ")";
+
+    private static final String CREATE_CUSTOMER_MASTER_TABLE = "CREATE TABLE IF NOT EXISTS customer_master ("
+            + "customer_code VARCHAR(20) PRIMARY KEY, "
+            + "customer_name VARCHAR(100), "
+            + "customer_type VARCHAR(20), "
+            + "credit_limit DECIMAL(20, 2)"
+            + ")";
+
+    private static final String CREATE_EXECUTIONS_TABLE = "CREATE TABLE IF NOT EXISTS executions ("
+            + "exec_id VARCHAR(50) PRIMARY KEY, "
+            + "order_id VARCHAR(50), "
+            + "symbol VARCHAR(20), "
+            + "side CHAR(1), "
+            + "exec_qty INT, "
+            + "exec_price DECIMAL(15, 2), "
+            + "match_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
+            + "CONSTRAINT fk_order FOREIGN KEY (order_id) REFERENCES orders(order_id)"
             + ")";
 
     public static boolean insertOrder(Order order) {
@@ -51,6 +80,31 @@ public class DatabaseManager {
         }
     }
 
+    public static Map<String, Security> loadSecurityMaster() {
+        Map<String, Security> securities = new HashMap<>();
+        if (!initializeDatabase()) {
+            return securities;
+        }
+
+        String sql = "SELECT symbol, security_type, description, underlying, lot_size FROM security_master";
+        try (Connection conn = DriverManager.getConnection(URL, USER, PASS);
+                Statement stmt = conn.createStatement();
+                ResultSet rs = stmt.executeQuery(sql)) {
+            while (rs.next()) {
+                Security security = new Security(
+                        rs.getString("symbol"),
+                        rs.getString("security_type"),
+                        rs.getString("description"),
+                        rs.getString("underlying"),
+                        rs.getInt("lot_size"));
+                securities.put(security.getSymbol(), security);
+            }
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+        return securities;
+    }
+
     private static synchronized boolean initializeDatabase() {
         if (initialized) {
             return true;
@@ -68,10 +122,23 @@ public class DatabaseManager {
         try (Connection dbConn = DriverManager.getConnection(URL, USER, PASS);
                 Statement stmt = dbConn.createStatement()) {
             stmt.executeUpdate(CREATE_ORDERS_TABLE);
+            stmt.executeUpdate(CREATE_SECURITY_MASTER_TABLE);
+            stmt.executeUpdate(CREATE_CUSTOMER_MASTER_TABLE);
+            stmt.executeUpdate(CREATE_EXECUTIONS_TABLE);
             // Ensure existing environments converge to the expected schema.
             stmt.executeUpdate("ALTER TABLE orders MODIFY COLUMN price DECIMAL(15, 2)");
             stmt.executeUpdate("ALTER TABLE orders MODIFY COLUMN quantity DECIMAL(15, 2)");
             stmt.executeUpdate("ALTER TABLE orders MODIFY COLUMN status VARCHAR(20)");
+            stmt.executeUpdate(
+                    "INSERT IGNORE INTO security_master (symbol, security_type, description, lot_size) VALUES ('GOOG', 'CS', 'Alphabet Inc.', 1)");
+            stmt.executeUpdate(
+                    "INSERT IGNORE INTO security_master (symbol, security_type, description, lot_size) VALUES ('MSFT', 'CS', 'Microsoft Corp.', 1)");
+            stmt.executeUpdate(
+                    "INSERT IGNORE INTO security_master (symbol, security_type, description, lot_size) VALUES ('IBM', 'CS', 'IBM Corp.', 1)");
+            stmt.executeUpdate(
+                    "INSERT IGNORE INTO customer_master (customer_code, customer_name, customer_type, credit_limit) VALUES ('CLIENT_A', 'Retail Test Client', 'RETAIL', 1000000.00)");
+            stmt.executeUpdate(
+                    "INSERT IGNORE INTO customer_master (customer_code, customer_name, customer_type, credit_limit) VALUES ('CLIENT_B', 'Institutional Test Client', 'INSTITUTIONAL', 5000000.00)");
             initialized = true;
             return true;
         } catch (SQLException e) {

@@ -23,15 +23,35 @@ import quickfix.field.OrderQty;
 import quickfix.field.Price;
 import quickfix.field.Side;
 import quickfix.field.Symbol;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.BlockingQueue;
 
 public class OrderApplication implements Application {
     private OrderBroadcaster broadcaster;
     private BlockingQueue<Order> dbQueue;
+    private final Map<String, Security> validSecurities;
 
     public OrderApplication(OrderBroadcaster broadcaster, BlockingQueue<Order> dbQueue) {
         this.broadcaster = broadcaster;
         this.dbQueue = dbQueue;
+        this.validSecurities = new ConcurrentHashMap<>();
+        preloadSecurityMaster();
+    }
+
+    private void preloadSecurityMaster() {
+        // Keep a small in-memory baseline for low-latency validation even when DB is
+        // down.
+        validSecurities.put("GOOG", new Security("GOOG", "CS", "Alphabet Inc.", null, 1));
+        validSecurities.put("MSFT", new Security("MSFT", "CS", "Microsoft Corp.", null, 1));
+        validSecurities.put("IBM", new Security("IBM", "CS", "IBM Corp.", null, 1));
+
+        Map<String, Security> dbSecurities = DatabaseManager.loadSecurityMaster();
+        if (!dbSecurities.isEmpty()) {
+            validSecurities.clear();
+            validSecurities.putAll(dbSecurities);
+        }
+        System.out.println("Loaded securities: " + validSecurities.keySet());
     }
 
     @Override
@@ -88,6 +108,11 @@ public class OrderApplication implements Application {
             String orderId = "GEN_" + System.currentTimeMillis();
             System.out.printf("ORDER RECEIVED: ID=%s Side=%s Sym=%s Px=%.2f Qty=%.0f%n",
                     clOrdId, (side == '1' ? "BUY" : "SELL"), symbol, price, qty);
+
+            if (!validSecurities.containsKey(symbol)) {
+                sendReject(message, sessionId, "Unknown Security Symbol: " + symbol);
+                return;
+            }
 
             // Keep one server-side order ID across FIX response, UI, and DB.
             Order order = new Order(orderId, clOrdId, symbol, side, price, qty, "NEW");

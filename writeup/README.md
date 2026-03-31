@@ -1,39 +1,50 @@
-# CM Lab 5 - Writeup
+# CM Lab 6 - Writeup
 
 Date: 31st March 2026
 
-## 1. Code Snippet: The OrderPersister run loop
+## 1. ER Diagram: Orders, Executions, Security Master, Customer Master
 
-Below is the code snippet for the `OrderPersister` run loop, which implements an asynchronous worker that takes orders from the queue and inserts them into the MySQL database.
+![ER Diagram](./assets/erd.png)
+
+## 2. Java Snippet: Preloading Security Master into memory
 
 ```java
-    @Override
-    public void run() {
-        System.out.println("Persistence Worker Started...");
-        while (running) {
-            try {
-                // take() blocks until an item is available
-                Order order = queue.take();
-                DatabaseManager.insertOrder(order);
-                System.out.println("Persisted Order: " + order.getClOrdID());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
+private final Map<String, Security> validSecurities = new ConcurrentHashMap<>();
+
+private void preloadSecurityMaster() {
+    // Baseline fallback symbols to keep validation available even if DB is unavailable.
+    validSecurities.put("GOOG", new Security("GOOG", "CS", "Alphabet Inc.", null, 1));
+    validSecurities.put("MSFT", new Security("MSFT", "CS", "Microsoft Corp.", null, 1));
+    validSecurities.put("IBM", new Security("IBM", "CS", "IBM Corp.", null, 1));
+
+    Map<String, Security> dbSecurities = DatabaseManager.loadSecurityMaster();
+    if (!dbSecurities.isEmpty()) {
+        validSecurities.clear();
+        validSecurities.putAll(dbSecurities);
     }
+}
+
+private void processNewOrder(Message message, SessionID sessionId) {
+    String symbol = message.getString(Symbol.FIELD);
+    if (!validSecurities.containsKey(symbol)) {
+        sendReject(message, sessionId, "Unknown Security Symbol: " + symbol);
+        return;
+    }
+    // Continue with normal order flow...
+}
 ```
 
-## 2. Screenshot: Result of the SQL query showing populated data
+## 3. SQL: Executions table creation script
 
-![SQL Query Result](./assets/sql-result.png)
-
-## 3. Analysis
-
-### Why did we use LinkedBlockingQueue?
-We used `LinkedBlockingQueue` to decouple the high-throughput order ingestion engine from the relatively slow database insertion operations. Because it operates asynchronously in memory, the main FIX message loop does not have to wait for the slow disk-based database I/O to complete. The `LinkedBlockingQueue` grows dynamically allowing the system to handle temporary bursts in incoming traffic without choking or rejecting orders due to database latency constraints. 
-
-### What would happen if we used a queue with a fixed capacity (e.g., ArrayBlockingQueue) and the database went offline while orders kept coming?
-If we used a tightly bounded queue like `ArrayBlockingQueue` with a fixed capacity and the database went offline (or slowed down significantly), the backend worker thread would stop pulling elements from the queue. Due to the high influx of trading orders, the queue would quickly fill up to its limit. 
-
-Once the queue is full, the `.offer(...)` operation in the main latency-sensitive path either gets blocked, taking the entire Order Parsing and Acknowledgement pipeline offline, or fails to enqueue new items—leading to dropped or rejected orders during the outage and potentially crashing the trade engine due to backpressure. `LinkedBlockingQueue` offers more elasticity during temporary database slowdowns.
-
+```sql
+CREATE TABLE IF NOT EXISTS executions (
+    exec_id VARCHAR(50) PRIMARY KEY,
+    order_id VARCHAR(50),
+    symbol VARCHAR(20),
+    side CHAR(1),
+    exec_qty INT,
+    exec_price DECIMAL(15, 2),
+    match_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_order FOREIGN KEY (order_id) REFERENCES orders(order_id)
+);
+```

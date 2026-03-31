@@ -17,7 +17,9 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -122,12 +124,70 @@ public class OrderApplicationTest {
         }
     }
 
-    private void sendOrder(SessionID sessionID, String symbol, char side, double price, double quantity)
+        @Test
+        void testUnknownSymbolIsRejectedAndNotBroadcasted() throws Exception {
+        CountDownLatch initiatorLogon = new CountDownLatch(1);
+        CountDownLatch executionReports = new CountDownLatch(1);
+
+        SessionSettings acceptorSettings = new SessionSettings("order-service.cfg");
+        TestOrderBroadcaster testBroadcaster = new TestOrderBroadcaster(8082);
+        OrderApplication acceptorApp = new OrderApplication(testBroadcaster,
+            new java.util.concurrent.LinkedBlockingQueue<>());
+        SocketAcceptor acceptor = new SocketAcceptor(
+            acceptorApp,
+            new FileStoreFactory(acceptorSettings),
+            acceptorSettings,
+            new ScreenLogFactory(acceptorSettings),
+            new DefaultMessageFactory());
+        acceptor.start();
+
+        try {
+            Thread.sleep(500);
+
+            SessionSettings initiatorSettings = createInitiatorSettings();
+            TestApplication initiatorApp = new TestApplication(initiatorLogon, executionReports);
+            SocketInitiator initiator = new SocketInitiator(
+                initiatorApp,
+                new FileStoreFactory(initiatorSettings),
+                initiatorSettings,
+                new ScreenLogFactory(initiatorSettings),
+                new DefaultMessageFactory());
+            initiator.start();
+
+            try {
+            assertTrue(initiatorLogon.await(10, TimeUnit.SECONDS),
+                "Initiator should complete logon");
+
+            SessionID sessionID = new SessionID("FIX.4.4", "MINIFIX_CLIENT", "EXEC_SERVER");
+            Thread.sleep(1000);
+
+            String invalidOrderClOrdId = sendOrder(sessionID, "INVALID_SEC", Side.BUY, 123.45, 10);
+
+            assertTrue(executionReports.await(10, TimeUnit.SECONDS),
+                "Should receive a reject execution report for unknown symbol");
+
+            Character status = initiatorApp.getOrderStatus(invalidOrderClOrdId);
+            assertNotNull(status, "Execution report status should be captured for invalid order");
+            assertEquals(OrdStatus.REJECTED, status,
+                "Unknown symbol must be rejected for Week 6 security validation");
+
+            assertEquals(0, testBroadcaster.getBroadcastedOrders().size(),
+                "Rejected unknown-symbol order should not be broadcast to UI");
+            } finally {
+            initiator.stop();
+            }
+        } finally {
+            acceptor.stop();
+        }
+        }
+
+        private String sendOrder(SessionID sessionID, String symbol, char side, double price, double quantity)
             throws FieldNotFound, SessionNotFound {
         NewOrderSingle order = new NewOrderSingle();
+        String clOrdId = "ORD_" + System.nanoTime();
 
         // Required fields
-        order.set(new ClOrdID("ORD_" + System.currentTimeMillis()));
+        order.set(new ClOrdID(clOrdId));
         order.set(new Symbol(symbol));
         order.set(new Side(side));
         order.set(new OrderQty(quantity));
@@ -137,6 +197,7 @@ public class OrderApplicationTest {
         order.set(new TransactTime(LocalDateTime.now()));
 
         Session.sendToTarget(order, sessionID);
+        return clOrdId;
     }
 
     private SessionSettings createInitiatorSettings() {
@@ -159,6 +220,7 @@ public class OrderApplicationTest {
         private final CountDownLatch logonLatch;
         private final CountDownLatch executionReportsLatch;
         private final AtomicInteger executionReportCount = new AtomicInteger(0);
+        private final Map<String, Character> orderStatuses = new ConcurrentHashMap<>();
 
         TestApplication(CountDownLatch logonLatch, CountDownLatch executionReportsLatch) {
             this.logonLatch = logonLatch;
@@ -202,6 +264,7 @@ public class OrderApplicationTest {
                     int count = executionReportCount.incrementAndGet();
                     String clOrdId = message.getString(ClOrdID.FIELD);
                     char ordStatus = message.getChar(OrdStatus.FIELD);
+                    orderStatuses.put(clOrdId, ordStatus);
                     System.out.println("Test App: Received Execution Report #" + count +
                             " for Order: " + clOrdId +
                             " Status: " + ordStatus);
@@ -212,6 +275,10 @@ public class OrderApplicationTest {
             } catch (FieldNotFound e) {
                 System.err.println("Error processing message: " + e.getMessage());
             }
+        }
+
+        Character getOrderStatus(String clOrdId) {
+            return orderStatuses.get(clOrdId);
         }
     }
 
