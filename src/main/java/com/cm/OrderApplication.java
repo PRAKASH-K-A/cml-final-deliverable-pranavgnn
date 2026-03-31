@@ -23,12 +23,15 @@ import quickfix.field.OrderQty;
 import quickfix.field.Price;
 import quickfix.field.Side;
 import quickfix.field.Symbol;
+import java.util.concurrent.BlockingQueue;
 
 public class OrderApplication implements Application {
     private OrderBroadcaster broadcaster;
+    private BlockingQueue<Order> dbQueue;
 
-    public OrderApplication(OrderBroadcaster broadcaster) {
+    public OrderApplication(OrderBroadcaster broadcaster, BlockingQueue<Order> dbQueue) {
         this.broadcaster = broadcaster;
+        this.dbQueue = dbQueue;
     }
 
     @Override
@@ -82,30 +85,34 @@ public class OrderApplication implements Application {
             char side = message.getChar(Side.FIELD);
             double qty = message.getDouble(OrderQty.FIELD);
             double price = message.getDouble(Price.FIELD);
+            String orderId = "GEN_" + System.currentTimeMillis();
             System.out.printf("ORDER RECEIVED: ID=%s Side=%s Sym=%s Px=%.2f Qty=%.0f%n",
                     clOrdId, (side == '1' ? "BUY" : "SELL"), symbol, price, qty);
 
-            // Broadcast order to UI
-            Order order = new Order(clOrdId, symbol, side, price, qty);
+            // Keep one server-side order ID across FIX response, UI, and DB.
+            Order order = new Order(orderId, clOrdId, symbol, side, price, qty, "NEW");
             broadcaster.broadcastOrder(order);
 
             // 3. Validation (Simple Rule: Price and Qty must be positive)
             if (qty <= 0 || price <= 0) {
                 sendReject(message, sessionId, "Invalid Price or Qty");
             } else {
-                acceptOrder(message, sessionId);
+                // Send ACK first (Low Latency)
+                acceptOrder(message, sessionId, orderId);
+                // Then queue for storage (Async)
+                dbQueue.offer(order);
             }
         } catch (FieldNotFound e) {
             e.printStackTrace();
         }
     }
 
-    private void acceptOrder(Message request, SessionID sessionId) {
+    private void acceptOrder(Message request, SessionID sessionId, String orderId) {
         try {
             // Create an ExecutionReport (MsgType = 8)
             quickfix.fix44.ExecutionReport ack = new quickfix.fix44.ExecutionReport();
             // Mandatory Fields mapping
-            ack.set(new OrderID("GEN_" + System.currentTimeMillis())); // Server generated ID
+            ack.set(new OrderID(orderId));
             ack.set(new ExecID("EXEC_" + System.currentTimeMillis()));
             ack.set(new ClOrdID(request.getString(ClOrdID.FIELD))); // Echo back the Client's ID
             ack.set(new Symbol(request.getString(Symbol.FIELD)));

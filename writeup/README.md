@@ -1,60 +1,39 @@
-# CM Lab 2 - Writeup
+# CM Lab 5 - Writeup
 
-Date: 24th January 2026
+Date: 31st March 2026
 
-## 1. order-service.cfg
+## 1. Code Snippet: The OrderPersister run loop
 
-```cfg
-[DEFAULT]
-ConnectionType=acceptor
-StartTime=00:00:00
-EndTime=00:00:00
-HeartBtInt=30
-SenderCompID=EXEC_SERVER
-TargetCompID=MINIFIX_CLIENT
-UseDataDictionary=Y
-DataDictionary=FIX44.xml
-FileStorePath=./store
+Below is the code snippet for the `OrderPersister` run loop, which implements an asynchronous worker that takes orders from the queue and inserts them into the MySQL database.
 
-[SESSION]
-BeginString=FIX.4.4
-SocketAcceptPort=9876
+```java
+    @Override
+    public void run() {
+        System.out.println("Persistence Worker Started...");
+        while (running) {
+            try {
+                // take() blocks until an item is available
+                Order order = queue.take();
+                DatabaseManager.insertOrder(order);
+                System.out.println("Persisted Order: " + order.getClOrdID());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
 ```
 
-I had to additionally add `FileStorePath` as the project was not running without it configured.
+## 2. Screenshot: Result of the SQL query showing populated data
 
-## 2. Screenshot of Java Output
+![SQL Query Result](./assets/sql-result.png)
 
-![Java Output](./assets/java-output.png)
+## 3. Analysis
 
-## 3. Changing SenderCompID Analysis
+### Why did we use LinkedBlockingQueue?
+We used `LinkedBlockingQueue` to decouple the high-throughput order ingestion engine from the relatively slow database insertion operations. Because it operates asynchronously in memory, the main FIX message loop does not have to wait for the slow disk-based database I/O to complete. The `LinkedBlockingQueue` grows dynamically allowing the system to handle temporary bursts in incoming traffic without choking or rejecting orders due to database latency constraints. 
 
-I changed the `SenderCompID` from `MINIFIX_CLIENT` to `MINIFIX_CLIENT2` for analysis. When I tried to connect again on MiniFIX, I get "Connection closed  by remote peer".
+### What would happen if we used a queue with a fixed capacity (e.g., ArrayBlockingQueue) and the database went offline while orders kept coming?
+If we used a tightly bounded queue like `ArrayBlockingQueue` with a fixed capacity and the database went offline (or slowed down significantly), the backend worker thread would stop pulling elements from the queue. Due to the high influx of trading orders, the queue would quickly fill up to its limit. 
 
-![SenderCompID Analysis](./assets/sendercompid-analysis.png)
+Once the queue is full, the `.offer(...)` operation in the main latency-sensitive path either gets blocked, taking the entire Order Parsing and Acknowledgement pipeline offline, or fails to enqueue new items—leading to dropped or rejected orders during the outage and potentially crashing the trade engine due to backpressure. `LinkedBlockingQueue` offers more elasticity during temporary database slowdowns.
 
-## Additional: MiniFIX config
-
-![QuickFIX config](./assets/quickfix-config.png)
-
-![QuickFIX connect](./assets/quickfix-connect.png)
-
-## Additional: Unit Test
-
-I have written a Unit Test to verify connection with the Fix simulator.
-
-Code can be viewed [here](../src/test/java/com/cm/OrderApplicationTest.java).
-
-### Test Output
-
-![Unit Test Output](./assets/unit-test-output.png)
-
-## Additional: CI Pipeline
-
-I have also written a .github workflow to run tests when code is pushed to the master branch. 
-
-Workflow can be viewed [here](../.github/workflows/ci.yaml).
-
-### CI Runner Output
-
-![CI Runner Output](./assets/ci-runner-output.png)

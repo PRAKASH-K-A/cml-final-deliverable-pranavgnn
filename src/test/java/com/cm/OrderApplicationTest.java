@@ -48,7 +48,8 @@ public class OrderApplicationTest {
 
         SessionSettings acceptorSettings = new SessionSettings("order-service.cfg");
         TestOrderBroadcaster testBroadcaster = new TestOrderBroadcaster(8081);
-        OrderApplication acceptorApp = new OrderApplication(testBroadcaster); // Pass broadcaster
+        OrderApplication acceptorApp = new OrderApplication(testBroadcaster,
+                new java.util.concurrent.LinkedBlockingQueue<>()); // Pass broadcaster
         SocketAcceptor acceptor = new SocketAcceptor(
                 acceptorApp,
                 new FileStoreFactory(acceptorSettings),
