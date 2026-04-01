@@ -15,7 +15,7 @@ public class AppLauncher {
             OrderBroadcaster server = new OrderBroadcaster(8080);
 
             // 1. Create the shared queue
-            BlockingQueue<Order> dbQueue = new LinkedBlockingQueue<>();
+            BlockingQueue<Object> dbQueue = new LinkedBlockingQueue<>();
 
             // 2. Start the Consumer (Worker)
             OrderPersister persister = new OrderPersister(dbQueue);

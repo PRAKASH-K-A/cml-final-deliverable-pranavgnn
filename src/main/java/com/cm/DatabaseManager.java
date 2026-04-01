@@ -10,13 +10,16 @@ import java.util.HashMap;
 import java.util.Map;
 
 public class DatabaseManager {
+    private static final int DB_INIT_MAX_RETRIES = 12;
+    private static final long DB_INIT_RETRY_DELAY_MS = 1500L;
     private static final String HOST = System.getenv().getOrDefault("DB_HOST", "localhost");
     private static final String PORT = System.getenv().getOrDefault("DB_PORT", "3306");
     private static final String DB_NAME = System.getenv().getOrDefault("DB_NAME", "order_db");
     private static final String USER = System.getenv().getOrDefault("DB_USER", "root");
     private static final String PASS = System.getenv().getOrDefault("DB_PASS", "root");
     private static final String BASE_URL = String.format("jdbc:mysql://%s:%s", HOST, PORT);
-    private static final String URL = BASE_URL + "/" + DB_NAME;
+    private static final String JDBC_OPTIONS = "?connectTimeout=5000&socketTimeout=10000&allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC";
+    private static final String URL = BASE_URL + "/" + DB_NAME + JDBC_OPTIONS;
     private static volatile boolean initialized = false;
 
     private static final String CREATE_ORDERS_TABLE = "CREATE TABLE IF NOT EXISTS orders ("
@@ -80,6 +83,30 @@ public class DatabaseManager {
         }
     }
 
+    public static boolean insertExecution(Execution execution) {
+        String sql = "INSERT INTO executions (exec_id, order_id, symbol, side, exec_qty, exec_price, match_time) VALUES (?, ?, ?, ?, ?, ?, ?)";
+
+        if (!initializeDatabase()) {
+            return false;
+        }
+
+        try (Connection conn = DriverManager.getConnection(URL, USER, PASS);
+                PreparedStatement pstmt = conn.prepareStatement(sql)) {
+            pstmt.setString(1, execution.getExecId());
+            pstmt.setString(2, execution.getOrderId());
+            pstmt.setString(3, execution.getSymbol());
+            pstmt.setString(4, String.valueOf(execution.getSide()));
+            pstmt.setInt(5, execution.getExecQty());
+            pstmt.setDouble(6, execution.getExecPrice());
+            pstmt.setTimestamp(7, java.sql.Timestamp.valueOf(execution.getMatchTime()));
+            pstmt.executeUpdate();
+            return true;
+        } catch (SQLException e) {
+            e.printStackTrace();
+            return false;
+        }
+    }
+
     public static Map<String, Security> loadSecurityMaster() {
         Map<String, Security> securities = new HashMap<>();
         if (!initializeDatabase()) {
@@ -111,39 +138,62 @@ public class DatabaseManager {
         }
 
         String createDatabase = "CREATE DATABASE IF NOT EXISTS " + DB_NAME;
-        try (Connection baseConn = DriverManager.getConnection(BASE_URL + "/", USER, PASS);
-                Statement stmt = baseConn.createStatement()) {
-            stmt.executeUpdate(createDatabase);
-        } catch (SQLException e) {
-            e.printStackTrace();
-            return false;
+        for (int attempt = 1; attempt <= DB_INIT_MAX_RETRIES; attempt++) {
+            try (Connection baseConn = DriverManager.getConnection(BASE_URL + "/" + JDBC_OPTIONS, USER, PASS);
+                    Statement stmt = baseConn.createStatement()) {
+                stmt.executeUpdate(createDatabase);
+            } catch (SQLException e) {
+                if (attempt == DB_INIT_MAX_RETRIES) {
+                    System.err.println("Database initialization failed while creating DB after retries.");
+                    e.printStackTrace();
+                    return false;
+                }
+                sleepBeforeRetry(attempt, e);
+                continue;
+            }
+
+            try (Connection dbConn = DriverManager.getConnection(URL, USER, PASS);
+                    Statement stmt = dbConn.createStatement()) {
+                stmt.executeUpdate(CREATE_ORDERS_TABLE);
+                stmt.executeUpdate(CREATE_SECURITY_MASTER_TABLE);
+                stmt.executeUpdate(CREATE_CUSTOMER_MASTER_TABLE);
+                stmt.executeUpdate(CREATE_EXECUTIONS_TABLE);
+                // Ensure existing environments converge to the expected schema.
+                stmt.executeUpdate("ALTER TABLE orders MODIFY COLUMN price DECIMAL(15, 2)");
+                stmt.executeUpdate("ALTER TABLE orders MODIFY COLUMN quantity DECIMAL(15, 2)");
+                stmt.executeUpdate("ALTER TABLE orders MODIFY COLUMN status VARCHAR(20)");
+                stmt.executeUpdate(
+                        "INSERT IGNORE INTO security_master (symbol, security_type, description, lot_size) VALUES ('GOOG', 'CS', 'Alphabet Inc.', 1)");
+                stmt.executeUpdate(
+                        "INSERT IGNORE INTO security_master (symbol, security_type, description, lot_size) VALUES ('MSFT', 'CS', 'Microsoft Corp.', 1)");
+                stmt.executeUpdate(
+                        "INSERT IGNORE INTO security_master (symbol, security_type, description, lot_size) VALUES ('IBM', 'CS', 'IBM Corp.', 1)");
+                stmt.executeUpdate(
+                        "INSERT IGNORE INTO customer_master (customer_code, customer_name, customer_type, credit_limit) VALUES ('CLIENT_A', 'Retail Test Client', 'RETAIL', 1000000.00)");
+                stmt.executeUpdate(
+                        "INSERT IGNORE INTO customer_master (customer_code, customer_name, customer_type, credit_limit) VALUES ('CLIENT_B', 'Institutional Test Client', 'INSTITUTIONAL', 5000000.00)");
+                initialized = true;
+                return true;
+            } catch (SQLException e) {
+                if (attempt == DB_INIT_MAX_RETRIES) {
+                    System.err.println("Database initialization failed while preparing schema after retries.");
+                    e.printStackTrace();
+                    return false;
+                }
+                sleepBeforeRetry(attempt, e);
+            }
         }
 
-        try (Connection dbConn = DriverManager.getConnection(URL, USER, PASS);
-                Statement stmt = dbConn.createStatement()) {
-            stmt.executeUpdate(CREATE_ORDERS_TABLE);
-            stmt.executeUpdate(CREATE_SECURITY_MASTER_TABLE);
-            stmt.executeUpdate(CREATE_CUSTOMER_MASTER_TABLE);
-            stmt.executeUpdate(CREATE_EXECUTIONS_TABLE);
-            // Ensure existing environments converge to the expected schema.
-            stmt.executeUpdate("ALTER TABLE orders MODIFY COLUMN price DECIMAL(15, 2)");
-            stmt.executeUpdate("ALTER TABLE orders MODIFY COLUMN quantity DECIMAL(15, 2)");
-            stmt.executeUpdate("ALTER TABLE orders MODIFY COLUMN status VARCHAR(20)");
-            stmt.executeUpdate(
-                    "INSERT IGNORE INTO security_master (symbol, security_type, description, lot_size) VALUES ('GOOG', 'CS', 'Alphabet Inc.', 1)");
-            stmt.executeUpdate(
-                    "INSERT IGNORE INTO security_master (symbol, security_type, description, lot_size) VALUES ('MSFT', 'CS', 'Microsoft Corp.', 1)");
-            stmt.executeUpdate(
-                    "INSERT IGNORE INTO security_master (symbol, security_type, description, lot_size) VALUES ('IBM', 'CS', 'IBM Corp.', 1)");
-            stmt.executeUpdate(
-                    "INSERT IGNORE INTO customer_master (customer_code, customer_name, customer_type, credit_limit) VALUES ('CLIENT_A', 'Retail Test Client', 'RETAIL', 1000000.00)");
-            stmt.executeUpdate(
-                    "INSERT IGNORE INTO customer_master (customer_code, customer_name, customer_type, credit_limit) VALUES ('CLIENT_B', 'Institutional Test Client', 'INSTITUTIONAL', 5000000.00)");
-            initialized = true;
-            return true;
-        } catch (SQLException e) {
-            e.printStackTrace();
-            return false;
+        return false;
+    }
+
+    private static void sleepBeforeRetry(int attempt, SQLException e) {
+        System.err.printf("Database not ready (attempt %d/%d): %s%n", attempt, DB_INIT_MAX_RETRIES,
+                e.getMessage());
+        try {
+            Thread.sleep(DB_INIT_RETRY_DELAY_MS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
         }
     }
 }

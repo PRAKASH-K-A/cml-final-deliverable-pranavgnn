@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 
 export interface Order {
+    orderId: string;
     clOrdID: string;
     symbol: string;
     side: string;
@@ -8,8 +9,29 @@ export interface Order {
     price: number;
 }
 
-export const useWebSocket = (url: string): Order[] => {
-    const [messages, setMessages] = useState<Order[]>([]);
+export interface Trade {
+    execId: string;
+    orderId: string;
+    symbol: string;
+    side: string;
+    execQty: number;
+    execPrice: number;
+    matchTime: string;
+}
+
+interface SocketPayload {
+    type: 'ORDER' | 'TRADE';
+    data: Order | Trade;
+}
+
+interface WebsocketState {
+    orders: Order[];
+    trades: Trade[];
+}
+
+export const useWebSocket = (url: string): WebsocketState => {
+    const [orders, setOrders] = useState<Order[]>([]);
+    const [trades, setTrades] = useState<Trade[]>([]);
     const wsRef = useRef<WebSocket | null>(null);
 
     useEffect(() => {
@@ -21,8 +43,17 @@ export const useWebSocket = (url: string): Order[] => {
 
         wsRef.current.onmessage = (event: MessageEvent) => {
             console.log('Raw data received:', event.data);
-            const newOrder: Order = JSON.parse(event.data);
-            setMessages(prev => [newOrder, ...prev]);
+            const payload: SocketPayload = JSON.parse(event.data);
+
+            if (payload.type === 'ORDER') {
+                const newOrder = payload.data as Order;
+                setOrders(prev => [newOrder, ...prev]);
+            }
+
+            if (payload.type === 'TRADE') {
+                const newTrade = payload.data as Trade;
+                setTrades(prev => [newTrade, ...prev]);
+            }
         };
 
         wsRef.current.onerror = (error: Event) => {
@@ -36,5 +67,5 @@ export const useWebSocket = (url: string): Order[] => {
         };
     }, [url]);
 
-    return messages;
+    return { orders, trades };
 };

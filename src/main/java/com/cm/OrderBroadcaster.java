@@ -4,8 +4,14 @@ import org.java_websocket.server.WebSocketServer;
 import org.java_websocket.WebSocket;
 import org.java_websocket.handshake.ClientHandshake;
 import java.net.InetSocketAddress;
+import java.util.HashMap;
+import java.util.Map;
+
+import com.google.gson.Gson;
 
 public class OrderBroadcaster extends WebSocketServer {
+    private final Gson gson = new Gson();
+
     public OrderBroadcaster(int port) {
         super(new InetSocketAddress(port));
     }
@@ -34,10 +40,28 @@ public class OrderBroadcaster extends WebSocketServer {
     public void onError(WebSocket conn, Exception ex) {
         System.err.println("Error: " + ex.getMessage());
     }
+
     public void broadcastOrder(Order order) {
-        // Convert Order object to JSON string
-        String json = new com.google.gson.Gson().toJson(order);
-        // Send to all connected UIs
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("type", "ORDER");
+        payload.put("data", order);
+        String json = gson.toJson(payload);
+        broadcast(json);
+    }
+
+    public void broadcastTrade(Execution execution) {
+        Map<String, Object> payload = new HashMap<>();
+        Map<String, Object> tradeData = new HashMap<>();
+        tradeData.put("execId", execution.getExecId());
+        tradeData.put("orderId", execution.getOrderId());
+        tradeData.put("symbol", execution.getSymbol());
+        tradeData.put("side", String.valueOf(execution.getSide()));
+        tradeData.put("execQty", execution.getExecQty());
+        tradeData.put("execPrice", execution.getExecPrice());
+        tradeData.put("matchTime", execution.getMatchTime() == null ? null : execution.getMatchTime().toString());
+        payload.put("type", "TRADE");
+        payload.put("data", tradeData);
+        String json = gson.toJson(payload);
         broadcast(json);
     }
 }

@@ -15,6 +15,8 @@ import quickfix.field.ClOrdID;
 import quickfix.field.CumQty;
 import quickfix.field.ExecID;
 import quickfix.field.ExecType;
+import quickfix.field.LastPx;
+import quickfix.field.LastQty;
 import quickfix.field.LeavesQty;
 import quickfix.field.MsgType;
 import quickfix.field.OrdStatus;
@@ -30,11 +32,11 @@ import java.util.concurrent.BlockingQueue;
 
 public class OrderApplication implements Application {
     private OrderBroadcaster broadcaster;
-    private BlockingQueue<Order> dbQueue;
+    private BlockingQueue<Object> dbQueue;
     private final Map<String, Security> validSecurities;
     private final Map<String, OrderBook> orderBooks;
 
-    public OrderApplication(OrderBroadcaster broadcaster, BlockingQueue<Order> dbQueue) {
+    public OrderApplication(OrderBroadcaster broadcaster, BlockingQueue<Object> dbQueue) {
         this.broadcaster = broadcaster;
         this.dbQueue = dbQueue;
         this.validSecurities = new ConcurrentHashMap<>();
@@ -126,19 +128,24 @@ public class OrderApplication implements Application {
             } else {
                 OrderBook orderBook = orderBooks.computeIfAbsent(symbol, OrderBook::new);
                 Order workingOrder = new Order(orderId, clOrdId, symbol, side, price, qty, "NEW");
+                // For FIX lifecycle correctness, send NEW first and then TRADE updates.
+                acceptOrder(message, sessionId, orderId);
                 List<Execution> trades = orderBook.match(workingOrder);
+                // Persist the incoming order first so execution FK(order_id) is always valid.
+                dbQueue.offer(order);
+                double cumulativeQty = 0.0;
                 for (Execution trade : trades) {
+                    cumulativeQty += trade.getExecQty();
                     System.out.printf(
                             "TRADE EXECUTED: Sym=%s Qty=%d Px=%.2f (resting price)%n",
                             trade.getSymbol(),
                             trade.getExecQty(),
                             trade.getExecPrice());
+                    broadcaster.broadcastTrade(trade);
+                    dbQueue.offer(trade);
+                    sendFillReport(trade, sessionId, clOrdId, qty, cumulativeQty);
                 }
                 broadcaster.broadcastOrder(order);
-                // Send ACK first (Low Latency)
-                acceptOrder(message, sessionId, orderId);
-                // Then queue for storage (Async)
-                dbQueue.offer(order);
             }
         } catch (FieldNotFound e) {
             e.printStackTrace();
@@ -189,6 +196,29 @@ public class OrderApplication implements Application {
             System.out.println("ORDER REJECTED: " + reason);
             // Send back to the specific session
             Session.sendToTarget(reject, sessionId);
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void sendFillReport(Execution trade, SessionID sessionId, String clOrdId, double originalQty,
+            double cumulativeQty) {
+        try {
+            double leavesQty = Math.max(0, originalQty - cumulativeQty);
+            quickfix.fix44.ExecutionReport fixTrade = new quickfix.fix44.ExecutionReport();
+            fixTrade.set(new OrderID(trade.getOrderId()));
+            fixTrade.set(new ExecID(trade.getExecId()));
+            fixTrade.set(new ClOrdID(clOrdId));
+            fixTrade.set(new ExecType(ExecType.TRADE));
+            fixTrade.set(new OrdStatus(leavesQty == 0 ? OrdStatus.FILLED : OrdStatus.PARTIALLY_FILLED));
+            fixTrade.set(new Symbol(trade.getSymbol()));
+            fixTrade.set(new Side(trade.getSide()));
+            fixTrade.set(new LastPx(trade.getExecPrice()));
+            fixTrade.set(new LastQty(trade.getExecQty()));
+            fixTrade.set(new CumQty(cumulativeQty));
+            fixTrade.set(new LeavesQty(leavesQty));
+            fixTrade.set(new AvgPx(trade.getExecPrice()));
+            Session.sendToTarget(fixTrade, sessionId);
         } catch (Exception e) {
             e.printStackTrace();
         }
