@@ -24,6 +24,7 @@ import quickfix.field.Price;
 import quickfix.field.Side;
 import quickfix.field.Symbol;
 import java.util.Map;
+import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.BlockingQueue;
 
@@ -31,11 +32,13 @@ public class OrderApplication implements Application {
     private OrderBroadcaster broadcaster;
     private BlockingQueue<Order> dbQueue;
     private final Map<String, Security> validSecurities;
+    private final Map<String, OrderBook> orderBooks;
 
     public OrderApplication(OrderBroadcaster broadcaster, BlockingQueue<Order> dbQueue) {
         this.broadcaster = broadcaster;
         this.dbQueue = dbQueue;
         this.validSecurities = new ConcurrentHashMap<>();
+        this.orderBooks = new ConcurrentHashMap<>();
         preloadSecurityMaster();
     }
 
@@ -116,12 +119,22 @@ public class OrderApplication implements Application {
 
             // Keep one server-side order ID across FIX response, UI, and DB.
             Order order = new Order(orderId, clOrdId, symbol, side, price, qty, "NEW");
-            broadcaster.broadcastOrder(order);
 
             // 3. Validation (Simple Rule: Price and Qty must be positive)
             if (qty <= 0 || price <= 0) {
                 sendReject(message, sessionId, "Invalid Price or Qty");
             } else {
+                OrderBook orderBook = orderBooks.computeIfAbsent(symbol, OrderBook::new);
+                Order workingOrder = new Order(orderId, clOrdId, symbol, side, price, qty, "NEW");
+                List<Execution> trades = orderBook.match(workingOrder);
+                for (Execution trade : trades) {
+                    System.out.printf(
+                            "TRADE EXECUTED: Sym=%s Qty=%d Px=%.2f (resting price)%n",
+                            trade.getSymbol(),
+                            trade.getExecQty(),
+                            trade.getExecPrice());
+                }
+                broadcaster.broadcastOrder(order);
                 // Send ACK first (Low Latency)
                 acceptOrder(message, sessionId, orderId);
                 // Then queue for storage (Async)

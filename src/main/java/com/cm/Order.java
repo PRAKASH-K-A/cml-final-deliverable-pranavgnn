@@ -62,6 +62,18 @@ public class Order {
         return status;
     }
 
+    public void reduceQty(double tradeQty) {
+        if (tradeQty <= 0) {
+            return;
+        }
+        quantity = Math.max(0, quantity - tradeQty);
+        if (quantity == 0) {
+            status = "FILLED";
+        } else {
+            status = "PARTIALLY_FILLED";
+        }
+    }
+
     public void setOrderId(String orderId) {
         this.orderId = orderId;
     }
