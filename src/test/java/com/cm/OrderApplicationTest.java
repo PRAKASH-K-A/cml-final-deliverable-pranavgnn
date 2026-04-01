@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -46,10 +47,11 @@ public class OrderApplicationTest {
     @Test
     void testAcceptorStartsAndAcceptsLogon() throws Exception {
         CountDownLatch initiatorLogon = new CountDownLatch(1);
-        CountDownLatch executionReports = new CountDownLatch(2); // Wait for 2 execution reports
+        CountDownLatch executionReports = new CountDownLatch(3); // Two NEW reports + one TRADE fill
+        CountDownLatch orderBroadcasts = new CountDownLatch(2); // BUY and SELL accepted orders
 
         SessionSettings acceptorSettings = new SessionSettings("order-service.cfg");
-        TestOrderBroadcaster testBroadcaster = new TestOrderBroadcaster(8081);
+        TestOrderBroadcaster testBroadcaster = new TestOrderBroadcaster(8081, orderBroadcasts);
         OrderApplication acceptorApp = new OrderApplication(testBroadcaster,
                 new java.util.concurrent.LinkedBlockingQueue<>()); // Pass broadcaster
         SocketAcceptor acceptor = new SocketAcceptor(
@@ -96,7 +98,10 @@ public class OrderApplicationTest {
 
                 // Wait for execution reports
                 assertTrue(executionReports.await(10, TimeUnit.SECONDS),
-                        "Should receive execution reports for both orders");
+                        "Should receive NEW + fill execution reports for matched orders");
+
+                assertTrue(orderBroadcasts.await(10, TimeUnit.SECONDS),
+                        "Should broadcast both accepted orders to the UI channel");
 
                 // Verify broadcasts
                 assertEquals(2, testBroadcaster.getBroadcastedOrders().size(),
@@ -124,21 +129,21 @@ public class OrderApplicationTest {
         }
     }
 
-        @Test
-        void testUnknownSymbolIsRejectedAndNotBroadcasted() throws Exception {
+    @Test
+    void testUnknownSymbolIsRejectedAndNotBroadcasted() throws Exception {
         CountDownLatch initiatorLogon = new CountDownLatch(1);
         CountDownLatch executionReports = new CountDownLatch(1);
 
         SessionSettings acceptorSettings = new SessionSettings("order-service.cfg");
         TestOrderBroadcaster testBroadcaster = new TestOrderBroadcaster(8082);
         OrderApplication acceptorApp = new OrderApplication(testBroadcaster,
-            new java.util.concurrent.LinkedBlockingQueue<>());
+                new java.util.concurrent.LinkedBlockingQueue<>());
         SocketAcceptor acceptor = new SocketAcceptor(
-            acceptorApp,
-            new FileStoreFactory(acceptorSettings),
-            acceptorSettings,
-            new ScreenLogFactory(acceptorSettings),
-            new DefaultMessageFactory());
+                acceptorApp,
+                new FileStoreFactory(acceptorSettings),
+                acceptorSettings,
+                new ScreenLogFactory(acceptorSettings),
+                new DefaultMessageFactory());
         acceptor.start();
 
         try {
@@ -147,41 +152,41 @@ public class OrderApplicationTest {
             SessionSettings initiatorSettings = createInitiatorSettings();
             TestApplication initiatorApp = new TestApplication(initiatorLogon, executionReports);
             SocketInitiator initiator = new SocketInitiator(
-                initiatorApp,
-                new FileStoreFactory(initiatorSettings),
-                initiatorSettings,
-                new ScreenLogFactory(initiatorSettings),
-                new DefaultMessageFactory());
+                    initiatorApp,
+                    new FileStoreFactory(initiatorSettings),
+                    initiatorSettings,
+                    new ScreenLogFactory(initiatorSettings),
+                    new DefaultMessageFactory());
             initiator.start();
 
             try {
-            assertTrue(initiatorLogon.await(10, TimeUnit.SECONDS),
-                "Initiator should complete logon");
+                assertTrue(initiatorLogon.await(10, TimeUnit.SECONDS),
+                        "Initiator should complete logon");
 
-            SessionID sessionID = new SessionID("FIX.4.4", "MINIFIX_CLIENT", "EXEC_SERVER");
-            Thread.sleep(1000);
+                SessionID sessionID = new SessionID("FIX.4.4", "MINIFIX_CLIENT", "EXEC_SERVER");
+                Thread.sleep(1000);
 
-            String invalidOrderClOrdId = sendOrder(sessionID, "INVALID_SEC", Side.BUY, 123.45, 10);
+                String invalidOrderClOrdId = sendOrder(sessionID, "INVALID_SEC", Side.BUY, 123.45, 10);
 
-            assertTrue(executionReports.await(10, TimeUnit.SECONDS),
-                "Should receive a reject execution report for unknown symbol");
+                assertTrue(executionReports.await(10, TimeUnit.SECONDS),
+                        "Should receive a reject execution report for unknown symbol");
 
-            Character status = initiatorApp.getOrderStatus(invalidOrderClOrdId);
-            assertNotNull(status, "Execution report status should be captured for invalid order");
-            assertEquals(OrdStatus.REJECTED, status,
-                "Unknown symbol must be rejected for Week 6 security validation");
+                Character status = initiatorApp.getOrderStatus(invalidOrderClOrdId);
+                assertNotNull(status, "Execution report status should be captured for invalid order");
+                assertEquals(OrdStatus.REJECTED, status,
+                        "Unknown symbol must be rejected for Week 6 security validation");
 
-            assertEquals(0, testBroadcaster.getBroadcastedOrders().size(),
-                "Rejected unknown-symbol order should not be broadcast to UI");
+                assertEquals(0, testBroadcaster.getBroadcastedOrders().size(),
+                        "Rejected unknown-symbol order should not be broadcast to UI");
             } finally {
-            initiator.stop();
+                initiator.stop();
             }
         } finally {
             acceptor.stop();
         }
-        }
+    }
 
-        private String sendOrder(SessionID sessionID, String symbol, char side, double price, double quantity)
+    private String sendOrder(SessionID sessionID, String symbol, char side, double price, double quantity)
             throws FieldNotFound, SessionNotFound {
         NewOrderSingle order = new NewOrderSingle();
         String clOrdId = "ORD_" + System.nanoTime();
@@ -285,15 +290,24 @@ public class OrderApplicationTest {
     // Test broadcaster that captures broadcasted orders instead of sending over
     // WebSocket
     static class TestOrderBroadcaster extends OrderBroadcaster {
-        private final List<Order> broadcastedOrders = new ArrayList<>();
+        private final List<Order> broadcastedOrders = new CopyOnWriteArrayList<>();
+        private final CountDownLatch broadcastLatch;
 
         TestOrderBroadcaster(int port) {
+            this(port, null);
+        }
+
+        TestOrderBroadcaster(int port, CountDownLatch broadcastLatch) {
             super(port);
+            this.broadcastLatch = broadcastLatch;
         }
 
         @Override
         public void broadcastOrder(Order order) {
             broadcastedOrders.add(order);
+            if (broadcastLatch != null) {
+                broadcastLatch.countDown();
+            }
             System.out.println("Test Broadcaster: Captured order for " + order.getSymbol());
         }
 
