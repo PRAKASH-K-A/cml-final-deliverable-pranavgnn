@@ -1,16 +1,26 @@
-# CM Lab 8 - Writeup
+# CM Lab 9 - Writeup
 
 Date: 1st April 2026
 
-1. Submit a screenshot of the MiniFix Blotter showing an order with OrdStatus=Filled and ExecType=Trade.
+## 1. Latency Graph (Average Latency vs Throughput)
 
-The screenshot below shows MiniFix blotter entries where:
+Required test points: 100, 500, and 1000 orders/sec.
 
-1. OrdStatus = Filled
-2. ExecType = Trade
+Primary graph evidence:
 
-![MiniFix Blotter Evidence](assets/minifix-blotter.png)
+![Average Latency vs Throughput](performance_q1_combined.png)
 
-Additional UI evidence for the same execution flow:
+## 2. Screenshots (JVisualVM CPU and Memory)
 
-![UI Blotter Evidence](assets/ui-blotter.png)
+JVisualVM monitor screenshot during load test:
+
+![JVisualVM CPU and Memory Usage](jvisualvm.png)
+
+## 3. Conclusion (System Bottleneck)
+
+The main bottleneck in this system is the persistence path and logging overhead:
+
+1. Database writes are slower than in-memory matching and message parsing, so DB I/O becomes the throughput limiter during burst load.
+2. Heavy console logging during high-frequency runs adds avoidable CPU and I/O overhead, increasing latency jitter.
+
+Therefore, the practical bottleneck is primarily **Database I/O**, with **console logging** as a secondary contributor.
