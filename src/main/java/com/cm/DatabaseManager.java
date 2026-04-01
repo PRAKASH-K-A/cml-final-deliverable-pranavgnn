@@ -11,7 +11,9 @@ import java.util.Map;
 
 public class DatabaseManager {
     private static final int DB_INIT_MAX_RETRIES = 12;
+    private static final int DB_OPERATION_MAX_RETRIES = 5;
     private static final long DB_INIT_RETRY_DELAY_MS = 1500L;
+    private static final long DB_OPERATION_RETRY_DELAY_MS = 1000L;
     private static final String HOST = System.getenv().getOrDefault("DB_HOST", "localhost");
     private static final String PORT = System.getenv().getOrDefault("DB_PORT", "3306");
     private static final String DB_NAME = System.getenv().getOrDefault("DB_NAME", "order_db");
@@ -66,21 +68,29 @@ public class DatabaseManager {
             return false;
         }
 
-        try (Connection conn = DriverManager.getConnection(URL, USER, PASS);
-                PreparedStatement pstmt = conn.prepareStatement(sql)) {
-            pstmt.setString(1, order.getOrderId());
-            pstmt.setString(2, order.getClOrdID());
-            pstmt.setString(3, order.getSymbol());
-            pstmt.setString(4, String.valueOf(order.getSide()));
-            pstmt.setDouble(5, order.getPrice());
-            pstmt.setDouble(6, order.getQuantity());
-            pstmt.setString(7, order.getStatus());
-            pstmt.executeUpdate();
-            return true;
-        } catch (SQLException e) {
-            e.printStackTrace();
-            return false;
+        for (int attempt = 1; attempt <= DB_OPERATION_MAX_RETRIES; attempt++) {
+            try (Connection conn = getConnectionWithRetry("insertOrder", attempt);
+                    PreparedStatement pstmt = conn.prepareStatement(sql)) {
+                pstmt.setString(1, order.getOrderId());
+                pstmt.setString(2, order.getClOrdID());
+                pstmt.setString(3, order.getSymbol());
+                pstmt.setString(4, String.valueOf(order.getSide()));
+                pstmt.setDouble(5, order.getPrice());
+                pstmt.setDouble(6, order.getQuantity());
+                pstmt.setString(7, order.getStatus());
+                pstmt.executeUpdate();
+                return true;
+            } catch (SQLException e) {
+                if (attempt == DB_OPERATION_MAX_RETRIES) {
+                    System.err.println("insertOrder failed after retries.");
+                    e.printStackTrace();
+                    return false;
+                }
+                sleepOperationRetry(attempt, e, "insertOrder");
+            }
         }
+
+        return false;
     }
 
     public static boolean insertExecution(Execution execution) {
@@ -90,21 +100,29 @@ public class DatabaseManager {
             return false;
         }
 
-        try (Connection conn = DriverManager.getConnection(URL, USER, PASS);
-                PreparedStatement pstmt = conn.prepareStatement(sql)) {
-            pstmt.setString(1, execution.getExecId());
-            pstmt.setString(2, execution.getOrderId());
-            pstmt.setString(3, execution.getSymbol());
-            pstmt.setString(4, String.valueOf(execution.getSide()));
-            pstmt.setInt(5, execution.getExecQty());
-            pstmt.setDouble(6, execution.getExecPrice());
-            pstmt.setTimestamp(7, java.sql.Timestamp.valueOf(execution.getMatchTime()));
-            pstmt.executeUpdate();
-            return true;
-        } catch (SQLException e) {
-            e.printStackTrace();
-            return false;
+        for (int attempt = 1; attempt <= DB_OPERATION_MAX_RETRIES; attempt++) {
+            try (Connection conn = getConnectionWithRetry("insertExecution", attempt);
+                    PreparedStatement pstmt = conn.prepareStatement(sql)) {
+                pstmt.setString(1, execution.getExecId());
+                pstmt.setString(2, execution.getOrderId());
+                pstmt.setString(3, execution.getSymbol());
+                pstmt.setString(4, String.valueOf(execution.getSide()));
+                pstmt.setInt(5, execution.getExecQty());
+                pstmt.setDouble(6, execution.getExecPrice());
+                pstmt.setTimestamp(7, java.sql.Timestamp.valueOf(execution.getMatchTime()));
+                pstmt.executeUpdate();
+                return true;
+            } catch (SQLException e) {
+                if (attempt == DB_OPERATION_MAX_RETRIES) {
+                    System.err.println("insertExecution failed after retries.");
+                    e.printStackTrace();
+                    return false;
+                }
+                sleepOperationRetry(attempt, e, "insertExecution");
+            }
         }
+
+        return false;
     }
 
     public static Map<String, Security> loadSecurityMaster() {
@@ -114,22 +132,41 @@ public class DatabaseManager {
         }
 
         String sql = "SELECT symbol, security_type, description, underlying, lot_size FROM security_master";
-        try (Connection conn = DriverManager.getConnection(URL, USER, PASS);
-                Statement stmt = conn.createStatement();
-                ResultSet rs = stmt.executeQuery(sql)) {
-            while (rs.next()) {
-                Security security = new Security(
-                        rs.getString("symbol"),
-                        rs.getString("security_type"),
-                        rs.getString("description"),
-                        rs.getString("underlying"),
-                        rs.getInt("lot_size"));
-                securities.put(security.getSymbol(), security);
+        for (int attempt = 1; attempt <= DB_OPERATION_MAX_RETRIES; attempt++) {
+            try (Connection conn = getConnectionWithRetry("loadSecurityMaster", attempt);
+                    Statement stmt = conn.createStatement();
+                    ResultSet rs = stmt.executeQuery(sql)) {
+                while (rs.next()) {
+                    Security security = new Security(
+                            rs.getString("symbol"),
+                            rs.getString("security_type"),
+                            rs.getString("description"),
+                            rs.getString("underlying"),
+                            rs.getInt("lot_size"));
+                    securities.put(security.getSymbol(), security);
+                }
+                return securities;
+            } catch (SQLException e) {
+                if (attempt == DB_OPERATION_MAX_RETRIES) {
+                    System.err.println("loadSecurityMaster failed after retries.");
+                    e.printStackTrace();
+                    return securities;
+                }
+                sleepOperationRetry(attempt, e, "loadSecurityMaster");
             }
-        } catch (SQLException e) {
-            e.printStackTrace();
         }
+
         return securities;
+    }
+
+    private static Connection getConnectionWithRetry(String operation, int attempt) throws SQLException {
+        try {
+            return DriverManager.getConnection(URL, USER, PASS);
+        } catch (SQLException e) {
+            System.err.printf("DB connection issue during %s (attempt %d/%d): %s%n",
+                    operation, attempt, DB_OPERATION_MAX_RETRIES, e.getMessage());
+            throw e;
+        }
     }
 
     private static synchronized boolean initializeDatabase() {
@@ -192,6 +229,17 @@ public class DatabaseManager {
                 e.getMessage());
         try {
             Thread.sleep(DB_INIT_RETRY_DELAY_MS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void sleepOperationRetry(int attempt, SQLException e, String operation) {
+        long backoffMs = DB_OPERATION_RETRY_DELAY_MS * (long) Math.min(attempt, 5);
+        System.err.printf("Retrying %s (attempt %d/%d) in %dms due to: %s%n",
+                operation, attempt, DB_OPERATION_MAX_RETRIES, backoffMs, e.getMessage());
+        try {
+            Thread.sleep(backoffMs);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
         }

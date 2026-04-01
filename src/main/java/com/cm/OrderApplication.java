@@ -23,6 +23,7 @@ import quickfix.field.OrdStatus;
 import quickfix.field.OrderID;
 import quickfix.field.OrderQty;
 import quickfix.field.Price;
+import quickfix.field.PossDupFlag;
 import quickfix.field.Side;
 import quickfix.field.Symbol;
 import java.util.Map;
@@ -82,7 +83,24 @@ public class OrderApplication implements Application {
     @Override
     public void fromAdmin(Message message, SessionID sessionId) throws FieldNotFound,
             IncorrectDataFormat, IncorrectTagValue, RejectLogon {
-        // Received administrative messages3
+        String adminType = message.getHeader().getString(MsgType.FIELD);
+        if (MsgType.RESEND_REQUEST.equals(adminType)) {
+            System.out.println("FIX RECOVERY: ResendRequest received for session " + sessionId + " -> " + message);
+            return;
+        }
+
+        if (MsgType.SEQUENCE_RESET.equals(adminType)) {
+            System.out.println("FIX RECOVERY: SequenceReset received for session " + sessionId + " -> " + message);
+            return;
+        }
+
+        if (MsgType.LOGON.equals(adminType) || MsgType.LOGOUT.equals(adminType)
+                || MsgType.HEARTBEAT.equals(adminType) || MsgType.TEST_REQUEST.equals(adminType)) {
+            if (message.isSetField(PossDupFlag.FIELD) && message.getBoolean(PossDupFlag.FIELD)) {
+                System.out.println(
+                        "FIX RECOVERY: PossDup admin replay observed for session " + sessionId + " -> " + message);
+            }
+        }
     }
 
     @Override
