@@ -30,6 +30,7 @@ public class OrderApplicationTest {
     void cleanupSessionData() throws IOException {
         // Clean up FIX session data from previous runs
         deleteDirectory(new File("store"));
+        deleteDirectory(new File("target/data/ordermatch"));
         deleteDirectory(new File("target/test-data"));
         deleteDirectory(new File("target/test-logs"));
     }
