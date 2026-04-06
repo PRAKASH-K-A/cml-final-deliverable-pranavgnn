@@ -19,19 +19,28 @@ export interface Trade {
     matchTime: string;
 }
 
+export interface OptionUpdate {
+    optionSymbol: string;
+    spotPrice: number;
+    price: number;
+    timestamp: string;
+}
+
 interface SocketPayload {
-    type: 'ORDER' | 'TRADE';
-    data: Order | Trade;
+    type: 'ORDER' | 'TRADE' | 'OPTION_UPDATE';
+    data: Order | Trade | OptionUpdate;
 }
 
 interface WebsocketState {
     orders: Order[];
     trades: Trade[];
+    optionQuotes: OptionUpdate[];
 }
 
 export const useWebSocket = (url: string): WebsocketState => {
     const [orders, setOrders] = useState<Order[]>([]);
     const [trades, setTrades] = useState<Trade[]>([]);
+    const [optionQuotes, setOptionQuotes] = useState<OptionUpdate[]>([]);
     const wsRef = useRef<WebSocket | null>(null);
 
     useEffect(() => {
@@ -54,6 +63,11 @@ export const useWebSocket = (url: string): WebsocketState => {
                 const newTrade = payload.data as Trade;
                 setTrades(prev => [newTrade, ...prev]);
             }
+
+            if (payload.type === 'OPTION_UPDATE') {
+                const quote = payload.data as OptionUpdate;
+                setOptionQuotes(prev => [quote, ...prev].slice(0, 50));
+            }
         };
 
         wsRef.current.onerror = (error: Event) => {
@@ -67,5 +81,5 @@ export const useWebSocket = (url: string): WebsocketState => {
         };
     }, [url]);
 
-    return { orders, trades };
+    return { orders, trades, optionQuotes };
 };
