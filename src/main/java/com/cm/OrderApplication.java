@@ -36,12 +36,21 @@ public class OrderApplication implements Application {
     private BlockingQueue<Object> dbQueue;
     private final Map<String, Security> validSecurities;
     private final Map<String, OrderBook> orderBooks;
+    private final double optionStrike;
+    private final double optionRiskFreeRate;
+    private final double optionVolatility;
+    private final double optionTimeToMaturityYears;
 
     public OrderApplication(OrderBroadcaster broadcaster, BlockingQueue<Object> dbQueue) {
         this.broadcaster = broadcaster;
         this.dbQueue = dbQueue;
         this.validSecurities = new ConcurrentHashMap<>();
         this.orderBooks = new ConcurrentHashMap<>();
+        this.optionStrike = Double.parseDouble(System.getenv().getOrDefault("OPTION_STRIKE", "100.0"));
+        this.optionRiskFreeRate = Double.parseDouble(System.getenv().getOrDefault("OPTION_RISK_FREE_RATE", "0.05"));
+        this.optionVolatility = Double.parseDouble(System.getenv().getOrDefault("OPTION_VOLATILITY", "0.2"));
+        this.optionTimeToMaturityYears = Double
+                .parseDouble(System.getenv().getOrDefault("OPTION_TIME_TO_MATURITY", "1.0"));
         preloadSecurityMaster();
     }
 
@@ -51,6 +60,12 @@ public class OrderApplication implements Application {
         validSecurities.put("GOOG", new Security("GOOG", "CS", "Alphabet Inc.", null, 1));
         validSecurities.put("MSFT", new Security("MSFT", "CS", "Microsoft Corp.", null, 1));
         validSecurities.put("IBM", new Security("IBM", "CS", "IBM Corp.", null, 1));
+
+        if (Boolean.getBoolean("cm.skipDbLoad")) {
+            System.out.println("Skipping DB security master load (cm.skipDbLoad=true)");
+            System.out.println("Loaded securities: " + validSecurities.keySet());
+            return;
+        }
 
         Map<String, Security> dbSecurities = DatabaseManager.loadSecurityMaster();
         if (!dbSecurities.isEmpty()) {
@@ -160,6 +175,14 @@ public class OrderApplication implements Application {
                             trade.getExecQty(),
                             trade.getExecPrice());
                     broadcaster.broadcastTrade(trade);
+                    double optionPrice = BlackScholes.callPrice(
+                            trade.getExecPrice(),
+                            optionStrike,
+                            optionTimeToMaturityYears,
+                            optionRiskFreeRate,
+                            optionVolatility);
+                    String optionCode = trade.getSymbol() + "_JAN_" + (int) optionStrike + "_CALL";
+                    broadcaster.broadcastOptionUpdate(optionCode, trade.getExecPrice(), optionPrice);
                     dbQueue.offer(trade);
                     sendFillReport(trade, sessionId, clOrdId, qty, cumulativeQty);
                 }

@@ -64,4 +64,17 @@ public class OrderBroadcaster extends WebSocketServer {
         String json = gson.toJson(payload);
         broadcast(json);
     }
+
+    public void broadcastOptionUpdate(String optionSymbol, double spotPrice, double optionPrice) {
+        Map<String, Object> payload = new HashMap<>();
+        Map<String, Object> optionData = new HashMap<>();
+        optionData.put("optionSymbol", optionSymbol);
+        optionData.put("spotPrice", spotPrice);
+        optionData.put("price", optionPrice);
+        optionData.put("timestamp", java.time.LocalDateTime.now().toString());
+        payload.put("type", "OPTION_UPDATE");
+        payload.put("data", optionData);
+        String json = gson.toJson(payload);
+        broadcast(json);
+    }
 }

@@ -18,9 +18,11 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -28,6 +30,7 @@ public class OrderApplicationTest {
 
     @BeforeEach
     void cleanupSessionData() throws IOException {
+        System.setProperty("cm.skipDbLoad", "true");
         // Clean up FIX session data from previous runs
         deleteDirectory(new File("store"));
         deleteDirectory(new File("target/data/ordermatch"));
@@ -50,11 +53,14 @@ public class OrderApplicationTest {
         CountDownLatch initiatorLogon = new CountDownLatch(1);
         CountDownLatch executionReports = new CountDownLatch(3); // Two NEW reports + one TRADE fill
         CountDownLatch orderBroadcasts = new CountDownLatch(2); // BUY and SELL accepted orders
+        CountDownLatch tradeBroadcasts = new CountDownLatch(1);
+        CountDownLatch optionBroadcasts = new CountDownLatch(1);
 
         SessionSettings acceptorSettings = new SessionSettings("order-service.cfg");
-        TestOrderBroadcaster testBroadcaster = new TestOrderBroadcaster(8081, orderBroadcasts);
-        OrderApplication acceptorApp = new OrderApplication(testBroadcaster,
-                new java.util.concurrent.LinkedBlockingQueue<>()); // Pass broadcaster
+        BlockingQueue<Object> persistenceQueue = new LinkedBlockingQueue<>();
+        TestOrderBroadcaster testBroadcaster = new TestOrderBroadcaster(8081, orderBroadcasts, tradeBroadcasts,
+                optionBroadcasts);
+        OrderApplication acceptorApp = new OrderApplication(testBroadcaster, persistenceQueue); // Pass broadcaster
         SocketAcceptor acceptor = new SocketAcceptor(
                 acceptorApp,
                 new FileStoreFactory(acceptorSettings),
@@ -103,10 +109,23 @@ public class OrderApplicationTest {
 
                 assertTrue(orderBroadcasts.await(10, TimeUnit.SECONDS),
                         "Should broadcast both accepted orders to the UI channel");
+                assertTrue(tradeBroadcasts.await(10, TimeUnit.SECONDS),
+                        "Should broadcast one trade update");
+                assertTrue(optionBroadcasts.await(10, TimeUnit.SECONDS),
+                        "Should broadcast one option pricing update");
 
                 // Verify broadcasts
                 assertEquals(2, testBroadcaster.getBroadcastedOrders().size(),
                         "Should have broadcasted 2 orders");
+                assertEquals(1, testBroadcaster.getBroadcastedTrades().size(),
+                        "Should have broadcasted 1 trade");
+                assertEquals(1, testBroadcaster.getBroadcastedOptionUpdates().size(),
+                        "Should have broadcasted 1 option quote");
+
+                TestOrderBroadcaster.OptionUpdate update = testBroadcaster.getBroadcastedOptionUpdates().get(0);
+                assertEquals("GOOG_JAN_100_CALL", update.optionSymbol);
+                assertTrue(update.optionPrice > 0.0, "Option price must be positive");
+                assertEquals(150.50, update.spotPrice, 0.01);
 
                 Order firstOrder = testBroadcaster.getBroadcastedOrders().get(0);
                 assertEquals("GOOG", firstOrder.getSymbol());
@@ -119,6 +138,11 @@ public class OrderApplicationTest {
                 assertEquals(Side.SELL, secondOrder.getSide());
                 assertEquals(150.50, secondOrder.getPrice(), 0.01);
                 assertEquals(100, secondOrder.getQuantity(), 0.01);
+
+                long queuedOrders = persistenceQueue.stream().filter(item -> item instanceof Order).count();
+                long queuedExecutions = persistenceQueue.stream().filter(item -> item instanceof Execution).count();
+                assertTrue(queuedOrders >= 2, "Persistence queue must contain accepted orders");
+                assertTrue(queuedExecutions >= 1, "Persistence queue must contain generated executions");
 
                 System.out.println("Broadcast verification successful!");
                 System.out.println("Both orders executed successfully!");
@@ -291,29 +315,72 @@ public class OrderApplicationTest {
     // Test broadcaster that captures broadcasted orders instead of sending over
     // WebSocket
     static class TestOrderBroadcaster extends OrderBroadcaster {
-        private final List<Order> broadcastedOrders = new CopyOnWriteArrayList<>();
-        private final CountDownLatch broadcastLatch;
+        static class OptionUpdate {
+            final String optionSymbol;
+            final double spotPrice;
+            final double optionPrice;
 
-        TestOrderBroadcaster(int port) {
-            this(port, null);
+            OptionUpdate(String optionSymbol, double spotPrice, double optionPrice) {
+                this.optionSymbol = optionSymbol;
+                this.spotPrice = spotPrice;
+                this.optionPrice = optionPrice;
+            }
         }
 
-        TestOrderBroadcaster(int port, CountDownLatch broadcastLatch) {
+        private final List<Order> broadcastedOrders = new CopyOnWriteArrayList<>();
+        private final List<Execution> broadcastedTrades = new CopyOnWriteArrayList<>();
+        private final List<OptionUpdate> broadcastedOptionUpdates = new CopyOnWriteArrayList<>();
+        private final CountDownLatch orderBroadcastLatch;
+        private final CountDownLatch tradeBroadcastLatch;
+        private final CountDownLatch optionBroadcastLatch;
+
+        TestOrderBroadcaster(int port) {
+            this(port, null, null, null);
+        }
+
+        TestOrderBroadcaster(int port, CountDownLatch orderBroadcastLatch, CountDownLatch tradeBroadcastLatch,
+                CountDownLatch optionBroadcastLatch) {
             super(port);
-            this.broadcastLatch = broadcastLatch;
+            this.orderBroadcastLatch = orderBroadcastLatch;
+            this.tradeBroadcastLatch = tradeBroadcastLatch;
+            this.optionBroadcastLatch = optionBroadcastLatch;
         }
 
         @Override
         public void broadcastOrder(Order order) {
             broadcastedOrders.add(order);
-            if (broadcastLatch != null) {
-                broadcastLatch.countDown();
+            if (orderBroadcastLatch != null) {
+                orderBroadcastLatch.countDown();
             }
             System.out.println("Test Broadcaster: Captured order for " + order.getSymbol());
         }
 
+        @Override
+        public void broadcastTrade(Execution execution) {
+            broadcastedTrades.add(execution);
+            if (tradeBroadcastLatch != null) {
+                tradeBroadcastLatch.countDown();
+            }
+        }
+
+        @Override
+        public void broadcastOptionUpdate(String optionSymbol, double spotPrice, double optionPrice) {
+            broadcastedOptionUpdates.add(new OptionUpdate(optionSymbol, spotPrice, optionPrice));
+            if (optionBroadcastLatch != null) {
+                optionBroadcastLatch.countDown();
+            }
+        }
+
         public List<Order> getBroadcastedOrders() {
             return broadcastedOrders;
+        }
+
+        public List<Execution> getBroadcastedTrades() {
+            return broadcastedTrades;
+        }
+
+        public List<OptionUpdate> getBroadcastedOptionUpdates() {
+            return broadcastedOptionUpdates;
         }
 
         @Override
